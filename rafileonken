@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Simulasi Hukum Faraday</title>
+  <style>
+    body{font-family:system-ui,Segoe UI,Roboto,Arial;margin:12px;background:#f6f8fb}
+    #app{display:flex;gap:12px}
+    canvas{background:#ffffff;border:1px solid #ddd;box-shadow:0 6px 18px rgba(0,0,0,0.06)}
+    .controls{width:320px;padding:12px;background:#fff;border:1px solid #eee;border-radius:8px}
+    .row{margin-bottom:10px}
+    label{display:block;font-size:13px;margin-bottom:6px}
+    input[type=range]{width:100%}
+    button{padding:8px 12px;border-radius:6px;border:0;background:#2563eb;color:#fff;cursor:pointer}
+    .small{font-size:13px;color:#333}
+    .value{font-weight:700}
+    #plot{width:740px;height:240px}
+    footer{margin-top:10px;font-size:13px;color:#555}
+  </style>
+</head>
+<body>
+  <h2>Simulasi Hukum Faraday — Alat Peraga Interaktif</h2>
+  <div id="app">
+    <div>
+      <canvas id="world" width="740" height="360"></canvas>
+      <canvas id="plot" width="740" height="240"></canvas>
+    </div>
+    <div class="controls">
+      <div class="row">
+        <label>Kecepatan gerak magnet: <span id="speedVal" class="value">1.0</span> (unit relatif)</label>
+        <input id="speed" type="range" min="0" max="3" step="0.01" value="1">
+      </div>
+      <div class="row">
+        <label>Jumlah lilitan kumparan N: <span id="nVal" class="value">200</span></label>
+        <input id="n" type="range" min="10" max="2000" step="10" value="200">
+      </div>
+      <div class="row">
+        <label>Radius kumparan (px): <span id="rVal" class="value">60</span></label>
+        <input id="r" type="range" min="20" max="120" step="1" value="60">
+      </div>
+      <div class="row">
+        <label>Kekuatan magnet (B0 relatif): <span id="bVal" class="value">1.0</span></label>
+        <input id="b" type="range" min="0.1" max="3" step="0.01" value="1.0">
+      </div>
+      <div class="row">
+        <label>Mode gerak: <span id="modeVal" class="value">Bolak-balik</span></label>
+        <select id="mode">
+          <option value="osc">Bolak-balik (sin)</option>
+          <option value="pass">Lewat sekali (jalur linear)</option>
+          <option value="manual">Manual (drag magnet)</option>
+        </select>
+      </div>
+      <div class="row" style="display:flex;gap:8px">
+        <button id="start">Mulai</button>
+        <button id="reset" style="background:#f97316">Reset</button>
+        <button id="download">Download CSV</button>
+      </div>
+      <hr/>
+      <div class="small">Nilai saat ini:</div>
+      <div class="small">Flux &Phi; (relatif): <span id="flux" class="value">0.000</span></div>
+      <div class="small">EMF &epsilon; (relatif): <span id="emf" class="value">0.000</span> (negatif sesuai Lenz)</div>
+      <div class="small">Waktu: <span id="time" class="value">0.00</span> s</div>
+      <footer>Model sederhana: medan magnet mengikuti fungsi radially-decaying gaussian pada sumbu. Flux dihitung sebagai B_center × area (aproksimasi). EMF dihitung numerik sebagai -N dΦ/dt.</footer>
+    </div>
+  </div>
+
+<script>
+// --- Setup ---
+const world = document.getElementById('world');
+const W = world.width, H = world.height;
+const ctx = world.getContext('2d');
+const plot = document.getElementById('plot');
+const pctx = plot.getContext('2d');
+
+// Controls
+const speedS = document.getElementById('speed');
+const nS = document.getElementById('n');
+const rS = document.getElementById('r');
+const bS = document.getElementById('b');
+const modeS = document.getElementById('mode');
+const startBtn = document.getElementById('start');
+const resetBtn = document.getElementById('reset');
+const downloadBtn = document.getElementById('download');
+
+// Display fields
+const speedVal = document.getElementById('speedVal');
+const nVal = document.getElementById('nVal');
+const rVal = document.getElementById('rVal');
+const bVal = document.getElementById('bVal');
+const modeVal = document.getElementById('modeVal');
+const fluxEl = document.getElementById('flux');
+const emfEl = document.getElementById('emf');
+const timeEl = document.getElementById('time');
+
+let running = false;
+let t = 0;
+let dt = 0.02; // s per frame
+let data = [];
+
+// Magnet and coil parameters
+let magnet = {x: 120, y: H/2, radius:18};
+let coil = {x: W/2+60, y: H/2, radius: parseFloat(rS.value), N: parseInt(nS.value)};
+
+function BfieldAtPoint(mx, my, px, py, B0, sigma=80){
+  // Simple gaussian radial model centered on magnet position
+  const dx = px - mx; const dy = py - my;
+  const r2 = dx*dx + dy*dy;
+  return B0 * Math.exp(-r2/(2*sigma*sigma));
+}
+
+function computeFlux(mag){
+  // approximate flux by B at coil center times coil area
+  const Bc = BfieldAtPoint(mag.x, mag.y, coil.x, coil.y, parseFloat(bS.value), 90);
+  const area = Math.PI*(coil.radius*coil.radius);
+  // flux relative (units arbitrary)
+  return Bc * area;
+}
+
+let prevFlux = computeFlux(magnet);
+
+function step(){
+  if(!running) return; 
+  t += dt;
+  // update magnet position depending on mode
+  const speed = parseFloat(speedS.value);
+  const mode = modeS.value;
+  if(mode === 'osc'){
+    magnet.x = 120 + 220 + Math.sin(t*speed)*220; // oscillate across
+  } else if(mode === 'pass'){
+    magnet.x = 60 + (t*speed*120); // linear pass
+    if(magnet.x>W+60) magnet.x = -60; // loop
+  }
+  // manual mode controlled by drag (no auto move)
+
+  const flux = computeFlux(magnet);
+  // numeric derivative
+  const emf = -coil.N * (flux - prevFlux)/dt;
+  prevFlux = flux;
+
+  // save
+  data.push({t, flux, emf});
+  if(data.length>2000) data.shift();
+
+  render();
+  requestAnimationFrame(step);
+}
+
+function render(){
+  // world
+  ctx.clearRect(0,0,W,H);
+  // draw coil (many loops)
+  const loops = 12;
+  for(let i=0;i<loops;i++){
+    ctx.beginPath();
+    ctx.arc(coil.x, coil.y, coil.radius - i*4, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(30,60,200,0.9)';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+  }
+  // draw coil center axis
+  ctx.beginPath(); ctx.moveTo(coil.x, coil.y-120); ctx.lineTo(coil.x, coil.y+120);
+  ctx.strokeStyle='rgba(0,0,0,0.06)'; ctx.stroke();
+
+  // draw magnet
+  const mg = magnet;
+  // color scale by B strength at coil center
+  const Bc = BfieldAtPoint(mg.x, mg.y, coil.x, coil.y, parseFloat(bS.value), 90);
+  ctx.beginPath(); ctx.rect(mg.x-16, mg.y-16, 32,32); ctx.fillStyle='rgba(180,30,30,0.95)'; ctx.fill();
+  ctx.beginPath(); ctx.moveTo(mg.x, mg.y-22); ctx.lineTo(mg.x+12, mg.y); ctx.lineTo(mg.x, mg.y+22); ctx.lineTo(mg.x-12, mg.y); ctx.closePath(); ctx.fillStyle='rgba(220,80,80,0.95)'; ctx.fill();
+
+  // draw B field lines as radially decaying circles around magnet (simple)
+  for(let r=40;r<320;r+=40){
+    const alpha = Math.max(0.02, 0.35 - r/400);
+    ctx.beginPath(); ctx.arc(mg.x, mg.y, r, 0, Math.PI*2);
+    ctx.strokeStyle = 'rgba(30,120,200,'+alpha+')'; ctx.lineWidth=1; ctx.stroke();
+  }
+
+  // annotations
+  ctx.font = '14px Arial'; ctx.fillStyle='#222'; ctx.fillText('Magnet', mg.x-26, mg.y-26);
+  ctx.fillText('Kumparan (coil)', coil.x-60, coil.y - coil.radius - 12);
+
+  // small HUD
+  const flux = computeFlux(magnet);
+  const emf = data.length? data[data.length-1].emf : 0;
+  fluxEl.textContent = flux.toFixed(3);
+  emfEl.textContent = (data.length? data[data.length-1].emf : 0).toFixed(3);
+  timeEl.textContent = t.toFixed(2);
+
+  // plot
+  drawPlot();
+}
+
+function drawPlot(){
+  // clear plot
+  pctx.clearRect(0,0,plot.width,plot.height);
+  // axes
+  pctx.strokeStyle='#ddd'; pctx.lineWidth=1; pctx.beginPath(); pctx.moveTo(40,10); pctx.lineTo(40,plot.height-30); pctx.lineTo(plot.width-10,plot.height-30); pctx.stroke();
+  // data windows
+  const maxPts = 400;
+  const pts = data.slice(-maxPts);
+  if(pts.length<2) return;
+  // find ranges
+  const fluxVals = pts.map(p=>p.flux);
+  const emfVals = pts.map(p=>p.emf);
+  const fmin = Math.min(...fluxVals); const fmax = Math.max(...fluxVals);
+  const emin = Math.min(...emfVals); const emax = Math.max(...emfVals);
+  // draw flux curve (top)
+  pctx.beginPath();
+  for(let i=0;i<pts.length;i++){
+    const x = 40 + (i/(pts.length-1))*(plot.width-60);
+    const y = 20 + (1 - (pts[i].flux - fmin)/( (fmax===fmin)?1:(fmax-fmin) ))*(plot.height-60);
+    if(i===0) pctx.moveTo(x,y); else pctx.lineTo(x,y);
+  }
+  pctx.strokeStyle='rgba(30,60,200,0.9)'; pctx.lineWidth=2; pctx.stroke();
+  pctx.fillStyle='#123a7a'; pctx.fillText('Flux (rel)', 50,18);
+
+  // draw emf in same plot scaled (dashed)
+  pctx.beginPath();
+  for(let i=0;i<pts.length;i++){
+    const x = 40 + (i/(pts.length-1))*(plot.width-60);
+    const y = 20 + (1 - (pts[i].emf - emin)/( (emax===emin)?1:(emax-emin) ))*(plot.height-60);
+    if(i===0) pctx.moveTo(x,y); else pctx.lineTo(x,y);
+  }
+  pctx.setLineDash([4,4]); pctx.strokeStyle='rgba(180,40,40,0.95)'; pctx.lineWidth=2; pctx.stroke(); pctx.setLineDash([]);
+  pctx.fillStyle='#7a1a1a'; pctx.fillText('EMF (rel, dashed)', 160,18);
+}
+
+// --- Events & bindings ---
+speedS.oninput = ()=>{speedVal.textContent = speedS.value;}
+nS.oninput = ()=>{nVal.textContent = nS.value; coil.N = parseInt(nS.value);} 
+rS.oninput = ()=>{rVal.textContent = rS.value; coil.radius = parseFloat(rS.value);} 
+bS.oninput = ()=>{bVal.textContent = bS.value;}
+modeS.onchange = ()=>{modeVal.textContent = (modeS.value==='osc'?'Bolak-balik':'Lewat sekali');}
+
+startBtn.onclick = ()=>{ if(!running){ running=true; startBtn.textContent='Jeda'; step(); } else { running=false; startBtn.textContent='Mulai'; }}
+resetBtn.onclick = ()=>{ running=false; startBtn.textContent='Mulai'; t=0; data=[]; magnet.x=120; coil.radius=parseFloat(rS.value); coil.N=parseInt(nS.value); prevFlux = computeFlux(magnet); render(); }
+
+// simple drag for manual mode
+let dragging=false; world.addEventListener('pointerdown', (e)=>{
+  const rect = world.getBoundingClientRect(); const mx = e.clientX-rect.left; const my = e.clientY-rect.top;
+  const dx = mx - magnet.x; const dy = my - magnet.y;
+  if(Math.hypot(dx,dy) < 30){ dragging=true; }
+});
+world.addEventListener('pointerup', ()=>{ dragging=false; });
+world.addEventListener('pointermove', (e)=>{
+  if(!dragging) return;
+  const rect = world.getBoundingClientRect(); const mx = e.clientX-rect.left; const my = e.clientY-rect.top;
+  magnet.x = Math.max(20, Math.min(W-20, mx)); magnet.y = Math.max(20, Math.min(H-20, my)); prevFlux = computeFlux(magnet);
+  render();
+});
+
+// download CSV
+downloadBtn.onclick = ()=>{
+  let csv = 't,flux,emf\n'; data.forEach(d=>{csv += `${d.t.toFixed(4)},${d.flux.toExponential(6)},${d.emf.toExponential(6)}\n`;});
+  const blob = new Blob([csv], {type:'text/csv'});
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a'); a.href = url; a.download = 'faraday_simulation.csv'; a.click(); URL.revokeObjectURL(url);
+}
+
+// initialize
+coil.radius = parseFloat(rS.value); coil.N = parseInt(nS.value);
+prevFlux = computeFlux(magnet);
+render();
+
+</script>
+</body>
+</html>
